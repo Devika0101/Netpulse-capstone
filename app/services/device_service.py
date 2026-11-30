@@ -1,14 +1,29 @@
+import structlog
+
 from app import events
 from app.models import DeviceCreate, DeviceResponse, DeviceSummary, StatusUpdate
 from app.repositories.contracts import DeviceRepository
 
 
-class DeviceAlreadyExistsError(Exception):
+logger = structlog.get_logger(__name__)
+
+
+class _DeviceError(Exception):
+    def __init__(self, message: str, *, device_id: int | None = None) -> None:
+        super().__init__(message)
+        self.device_id = device_id if type(device_id) is int else None
+
+
+class DeviceAlreadyExistsError(_DeviceError):
     """Raised when registering a device ID that is already stored."""
 
 
-class DeviceNotFoundError(Exception):
+class DeviceNotFoundError(_DeviceError):
     """Raised when an operation references an unknown device ID."""
+
+
+def _device_not_found(device_id: int) -> DeviceNotFoundError:
+    return DeviceNotFoundError(f"Device {device_id} was not found", device_id=device_id)
 
 
 class DeviceService:
@@ -18,9 +33,12 @@ class DeviceService:
     def register(self, device: DeviceResponse) -> DeviceResponse:
         if self._repository.get_device(device.device_id) is not None:
             raise DeviceAlreadyExistsError(
-                f"Device {device.device_id} is already registered"
+                f"Device {device.device_id} is already registered",
+                device_id=device.device_id,
             )
-        return self._repository.add_device(device)
+        registered = self._repository.add_device(device)
+        logger.info("device_registered", device_id=registered.device_id)
+        return registered
 
     def list(self) -> list[DeviceResponse]:
         return self._repository.list_devices()
@@ -47,26 +65,33 @@ class DeviceService:
     def get_device(self, device_id: int) -> DeviceResponse:
         device = self._repository.get_device(device_id)
         if device is None:
-            raise DeviceNotFoundError(f"Device {device_id} was not found")
+            raise _device_not_found(device_id)
         return device
 
     def create_device(self, data: DeviceCreate) -> DeviceResponse:
-        return self._repository.add_device(data)
+        registered = self._repository.add_device(data)
+        logger.info("device_registered", device_id=registered.device_id)
+        return registered
 
     def update_status(self, device_id: int, data: StatusUpdate) -> DeviceResponse:
         previous = self._repository.get_device(device_id)
         if previous is None:
-            raise DeviceNotFoundError(f"Device {device_id} was not found")
+            raise _device_not_found(device_id)
 
         device = self._repository.update_status(device_id, data)
         if device is None:
-            raise DeviceNotFoundError(f"Device {device_id} was not found")
-        if previous.status == "online" and device.status == "offline":
+            raise _device_not_found(device_id)
+        alert_created = previous.status == "online" and device.status == "offline"
+        if alert_created:
             events.create_offline_alert(self._repository, device_id)
+        if previous.status != device.status:
+            logger.info("device_status_changed", device_id=device_id)
+        if alert_created:
+            logger.info("offline_alert_created", device_id=device_id)
         return device
 
     def delete_device(self, device_id: int) -> DeviceResponse:
         device = self._repository.delete_device(device_id)
         if device is None:
-            raise DeviceNotFoundError(f"Device {device_id} was not found")
+            raise _device_not_found(device_id)
         return device

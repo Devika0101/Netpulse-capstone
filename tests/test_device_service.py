@@ -1,6 +1,11 @@
+import json
+import logging
+from datetime import datetime
+
 import pytest
 
-from app.models import DeviceResponse, StatusUpdate
+from app.logging_config import configure_logging
+from app.models import DeviceCreate, DeviceResponse, StatusUpdate
 from app.repositories.device_repository import InMemoryDeviceRepository
 from app.services.device_service import (
     DeviceAlreadyExistsError,
@@ -16,6 +21,7 @@ def repository() -> InMemoryDeviceRepository:
 
 @pytest.fixture
 def service(repository: InMemoryDeviceRepository) -> DeviceService:
+    configure_logging()
     return DeviceService(repository)
 
 
@@ -44,6 +50,49 @@ def test_register_rejects_duplicate_device_ids(service: DeviceService) -> None:
 
     with pytest.raises(DeviceAlreadyExistsError):
         service.register(device)
+
+
+def test_registration_logs_only_event_and_device_id(
+    service: DeviceService, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="app.services.device_service")
+    device = DeviceResponse(
+        device_id=42,
+        name="sensitive-name",
+        device_type="router",
+        ip_address="10.0.0.1",
+    )
+
+    service.register(device)
+    created = service.create_device(
+        DeviceCreate(name="secret-token", device_type="server", ip_address="10.0.0.2")
+    )
+    with pytest.raises(DeviceAlreadyExistsError):
+        service.register(device)
+
+    assert len(caplog.records) == 2
+    for record, device_id in zip(caplog.records, [42, created.device_id]):
+        event = json.loads(record.getMessage())
+        assert record.levelno == logging.INFO
+        assert set(event) == {"event", "level", "timestamp", "device_id"}
+        assert event["event"] == "device_registered"
+        assert event["level"] == "info"
+        assert event["device_id"] == device_id
+        assert datetime.fromisoformat(event["timestamp"]).utcoffset().total_seconds() == 0
+
+
+@pytest.mark.parametrize("operation", ["get", "update_status", "delete_device"])
+def test_missing_device_preserves_id_without_logging_in_service(
+    service: DeviceService, caplog: pytest.LogCaptureFixture, operation: str
+) -> None:
+    with pytest.raises(DeviceNotFoundError, match="Device 999 was not found") as error:
+        if operation == "update_status":
+            service.update_status(999, StatusUpdate(status="offline"))
+        else:
+            getattr(service, operation)(999)
+
+    assert error.value.device_id == 999
+    assert caplog.records == []
 
 
 def test_empty_device_summary(service: DeviceService) -> None:
@@ -140,3 +189,31 @@ def test_online_to_offline_creates_one_alert_even_after_repeated_update(
     assert alerts[0].device_id == device.device_id
     assert alerts[0].message == "Device 8 went offline."
     assert alerts[0].timestamp.utcoffset().total_seconds() == 0
+
+
+def test_failed_alert_creation_does_not_log_success_events(
+    service: DeviceService,
+    repository: InMemoryDeviceRepository,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    service.register(
+        DeviceResponse(
+            device_id=9,
+            name="Router",
+            device_type="router",
+            ip_address="10.0.0.9",
+            status="online",
+        )
+    )
+    caplog.set_level(logging.INFO, logger="app.services.device_service")
+    caplog.clear()
+
+    def fail_save(_alert):
+        raise RuntimeError("alert storage failed")
+
+    monkeypatch.setattr(repository, "save_alert", fail_save)
+    with pytest.raises(RuntimeError, match="alert storage failed"):
+        service.update_status(9, StatusUpdate(status="offline"))
+
+    assert caplog.records == []

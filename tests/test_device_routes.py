@@ -1,29 +1,203 @@
 import asyncio
+import json
+import logging
+import re
+import sys
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
+import structlog
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db.database import Base
-from app.db.models import DeviceRow
+import app.main as app_main
+from app import events
+from app.db import database
+from app.db.database import Base, get_session
+from app.db.models import AlertRow, DeviceRow
 from app.dependencies import get_device_service
 from app.models import DeviceCreate
 from app.routes.devices import create_device, get_device, probe_device
 from app.repositories.sqlalchemy_device_repository import SQLAlchemyDeviceRepository
-from app.services.device_service import DeviceNotFoundError
+from app.services.device_service import DeviceAlreadyExistsError, DeviceNotFoundError, DeviceService
 from app.services.probe import simulate_device_probe
 
 
 @pytest.fixture
 def session_factory(tmp_path: Path) -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(f"sqlite:///{tmp_path}/test.db")
+    engine = create_engine(
+        f"sqlite:///{tmp_path}/test.db", connect_args={"check_same_thread": False}
+    )
     Base.metadata.create_all(bind=engine)
     factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     yield factory
     Base.metadata.drop_all(bind=engine)
     engine.dispose()
+
+
+@pytest.fixture
+def client(
+    session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> Iterator[TestClient]:
+    monkeypatch.setattr(app_main, "engine", session_factory.kw["bind"])
+
+    def reject_production_connection(*_args, **_kwargs):
+        raise AssertionError("TestClient must not connect to the production database")
+
+    monkeypatch.setattr(database.engine, "connect", reject_production_connection)
+
+    def override_get_session() -> Iterator[Session]:
+        session = session_factory()
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    logger = logging.getLogger("app")
+    handler = logging.StreamHandler(sys.__stderr__)
+    monkeypatch.setattr(logger, "handlers", [handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    app_main.app.dependency_overrides[get_session] = override_get_session
+    try:
+        with TestClient(app_main.app) as test_client:
+            yield test_client
+    finally:
+        app_main.app.dependency_overrides.clear()
+        handler.close()
+
+
+@pytest.mark.parametrize("request_id", [None, "trace-123", "bad value", "a" * 65])
+def test_client_request_id_and_rendered_json(
+    client: TestClient, capfd: pytest.CaptureFixture[str], request_id: str | None
+) -> None:
+    headers = {} if request_id is None else {"X-Request-ID": request_id}
+    response = client.get("/devices/999999", headers=headers)
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Device 999999 was not found"}
+    response_id = response.headers["X-Request-ID"]
+    if request_id == "trace-123":
+        assert response_id == request_id
+    else:
+        assert re.fullmatch(r"[0-9a-f]{32}", response_id)
+    events = [json.loads(line) for line in capfd.readouterr().err.splitlines()]
+    assert [event["event"] for event in events] == [
+        "device_request_failed", "request_completed"
+    ]
+    assert [event["level"] for event in events] == ["warning", "info"]
+    for event in events:
+        assert event["request_id"] == response_id
+        assert datetime.fromisoformat(event["timestamp"]).utcoffset().total_seconds() == 0
+
+
+def test_client_redaction_uses_rendered_json(
+    client: TestClient, capfd: pytest.CaptureFixture[str]
+) -> None:
+    structlog.get_logger("app.test").info(
+        "redaction_demo", token="DEMO-DO-NOT-USE", device_id="RTR-TEST"
+    )
+
+    output = capfd.readouterr().err
+    event = json.loads(output)
+    assert event["token"] == "***"
+    assert event["device_id"] == "RTR-TEST"
+    assert "DEMO-DO-NOT-USE" not in output
+
+
+def test_client_persists_one_alert_for_online_to_offline(
+    client: TestClient, session_factory: sessionmaker[Session],
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    created = client.post(
+        "/devices",
+        headers={"X-Request-ID": "trace-register"},
+        json={
+            "name": "Test router", "device_type": "router",
+            "ip_address": "192.0.2.21", "status": "online",
+        },
+    )
+    assert created.status_code == 201
+    device = created.json()
+    assert set(device) == {"device_id", "name", "device_type", "ip_address", "status"}
+    device_id = device["device_id"]
+
+    for request_id in ("trace-offline", "trace-repeat"):
+        response = client.patch(
+            f"/devices/{device_id}/status",
+            headers={"X-Request-ID": request_id},
+            json={"status": "offline"},
+        )
+        assert response.status_code == 200
+        assert response.json()["status"] == "offline"
+
+    alerts = client.get("/alerts")
+    assert alerts.status_code == 200
+    assert len(alerts.json()) == 1
+    assert set(alerts.json()[0]) == {"device_id", "message", "timestamp"}
+    assert alerts.json()[0]["device_id"] == device_id
+    with session_factory() as session:
+        stored_device = session.get(DeviceRow, device_id)
+        stored_alerts = session.scalars(select(AlertRow)).all()
+        assert stored_device is not None and stored_device.status == "offline"
+        assert len(stored_alerts) == 1 and stored_alerts[0].device_id == device_id
+
+    log_events = [json.loads(line) for line in capfd.readouterr().err.splitlines()]
+    registration = [event for event in log_events if event["event"] == "device_registered"]
+    transitions = [event for event in log_events if event["event"] == "device_status_changed"]
+    created_alerts = [event for event in log_events if event["event"] == "offline_alert_created"]
+    assert len(registration) == len(transitions) == len(created_alerts) == 1
+    assert registration[0]["request_id"] == "trace-register"
+    assert transitions[0]["request_id"] == created_alerts[0]["request_id"] == "trace-offline"
+    assert transitions[0]["device_id"] == created_alerts[0]["device_id"] == device_id
+
+
+def test_client_rolls_back_status_and_alert_on_failure(
+    client: TestClient, session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created = client.post(
+        "/devices",
+        json={"name": "Test router", "device_type": "router", "ip_address": "192.0.2.22"},
+    )
+    device_id = created.json()["device_id"]
+    save_alert = events.create_offline_alert
+
+    def fail_after_alert(repository, alert_device_id):
+        save_alert(repository, alert_device_id)
+        raise RuntimeError("simulated failure")
+
+    monkeypatch.setattr(events, "create_offline_alert", fail_after_alert)
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        client.patch(f"/devices/{device_id}/status", json={"status": "offline"})
+
+    with session_factory() as session:
+        stored_device = session.get(DeviceRow, device_id)
+        assert stored_device is not None and stored_device.status == "online"
+        assert session.scalars(select(AlertRow)).all() == []
+
+
+def test_client_conflict_mapping_is_unchanged(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_registration(_service, _data):
+        raise DeviceAlreadyExistsError("Device 42 is already registered", device_id=42)
+
+    monkeypatch.setattr(DeviceService, "create_device", fail_registration)
+    response = client.post(
+        "/devices",
+        json={"name": "Test router", "device_type": "router", "ip_address": "192.0.2.23"},
+    )
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Device 42 is already registered"}
 
 
 def test_device_data_is_available_across_requests(
