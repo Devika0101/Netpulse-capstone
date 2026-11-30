@@ -28,6 +28,16 @@ def test_device_models_reject_non_ipv4_addresses(ip_address: str) -> None:
         DeviceCreate(name="Device", device_type="server", ip_address=ip_address)
 
 
+def test_device_create_rejects_undeclared_device_id() -> None:
+    with pytest.raises(ValidationError, match="device_id"):
+        DeviceCreate(
+            device_id="SW-102",
+            name="Floor Switch",
+            device_type="switch",
+            ip_address="192.168.10.2",
+        )
+
+
 def test_status_update_and_alert_response_fields() -> None:
     status_update = StatusUpdate(status="offline")
     alert = AlertResponse(

@@ -24,6 +24,7 @@ class IPv4Model(BaseModel):
 
 class DeviceCreate(IPv4Model):
     model_config = ConfigDict(
+        extra="forbid",
         json_schema_extra={
             "examples": [
                 {
