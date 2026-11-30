@@ -1,6 +1,6 @@
 from app import events
-from app.models import DeviceCreate, DeviceResponse, StatusUpdate
-from app.repositories.device_repository import DeviceRepository
+from app.models import DeviceCreate, DeviceResponse, DeviceSummary, StatusUpdate
+from app.repositories.contracts import DeviceRepository
 
 
 class DeviceAlreadyExistsError(Exception):
@@ -25,7 +25,26 @@ class DeviceService:
     def list(self) -> list[DeviceResponse]:
         return self._repository.list_devices()
 
+    def get_device_summary(self) -> DeviceSummary:
+        devices = self._repository.list_devices()
+        status_counts = {"online": 0, "offline": 0}
+        device_types = set()
+
+        for device in devices:
+            status_counts[device.status] += 1
+            device_types.add(device.device_type)
+
+        return DeviceSummary(
+            total_devices=len(devices),
+            online_count=status_counts["online"],
+            offline_count=status_counts["offline"],
+            device_types=sorted(device_types),
+        )
+
     def get(self, device_id: int) -> DeviceResponse:
+        return self.get_device(device_id)
+
+    def get_device(self, device_id: int) -> DeviceResponse:
         device = self._repository.get_device(device_id)
         if device is None:
             raise DeviceNotFoundError(f"Device {device_id} was not found")

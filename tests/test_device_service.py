@@ -46,6 +46,54 @@ def test_register_rejects_duplicate_device_ids(service: DeviceService) -> None:
         service.register(device)
 
 
+def test_empty_device_summary(service: DeviceService) -> None:
+    summary = service.get_device_summary()
+
+    assert summary.total_devices == 0
+    assert summary.online_count == 0
+    assert summary.offline_count == 0
+    assert summary.device_types == []
+
+
+def test_device_summary_counts_devices_and_sorts_unique_types(
+    service: DeviceService,
+) -> None:
+    service.register(
+        DeviceResponse(
+            device_id=1,
+            name="Router",
+            device_type="router",
+            ip_address="10.0.0.1",
+            status="online",
+        )
+    )
+    service.register(
+        DeviceResponse(
+            device_id=2,
+            name="Switch",
+            device_type="switch",
+            ip_address="10.0.0.2",
+            status="offline",
+        )
+    )
+    service.register(
+        DeviceResponse(
+            device_id=3,
+            name="Backup router",
+            device_type="router",
+            ip_address="10.0.0.3",
+            status="online",
+        )
+    )
+
+    summary = service.get_device_summary()
+
+    assert summary.total_devices == 3
+    assert summary.online_count == 2
+    assert summary.offline_count == 1
+    assert summary.device_types == ["router", "switch"]
+
+
 def test_get_and_update_missing_device_raise_domain_error(
     service: DeviceService,
 ) -> None:

@@ -66,3 +66,16 @@ class AlertResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     status: Literal["ok"]
+
+
+class DeviceSummary(BaseModel):
+    total_devices: int
+    online_count: int
+    offline_count: int
+    device_types: list[DeviceType]
+
+
+class ProbeResponse(BaseModel):
+    device_id: str
+    reachable: bool
+    simulated: bool
