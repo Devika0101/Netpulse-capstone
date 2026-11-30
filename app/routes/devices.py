@@ -1,6 +1,6 @@
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, status
 
-from app.dependencies import device_service
+from app.dependencies import get_device_service
 from app.models import (
     DeviceCreate,
     DeviceResponse,
@@ -9,18 +9,23 @@ from app.models import (
     StatusUpdate,
 )
 from app.services.probe import simulate_device_probe
+from app.services.device_service import DeviceService
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 
 
 @router.get("", response_model=list[DeviceResponse])
-def list_devices() -> list[DeviceResponse]:
-    return device_service.list()
+def list_devices(
+    service: DeviceService = Depends(get_device_service, scope="function"),
+) -> list[DeviceResponse]:
+    return service.list()
 
 
 @router.get("/summary", response_model=DeviceSummary)
-def get_device_summary() -> DeviceSummary:
-    return device_service.get_device_summary()
+def get_device_summary(
+    service: DeviceService = Depends(get_device_service, scope="function"),
+) -> DeviceSummary:
+    return service.get_device_summary()
 
 
 @router.post(
@@ -29,8 +34,11 @@ def get_device_summary() -> DeviceSummary:
     status_code=status.HTTP_201_CREATED,
     responses={409: {"description": "A device with this ID already exists."}},
 )
-def create_device(data: DeviceCreate) -> DeviceResponse:
-    return device_service.create_device(data)
+def create_device(
+    data: DeviceCreate,
+    service: DeviceService = Depends(get_device_service, scope="function"),
+) -> DeviceResponse:
+    return service.create_device(data)
 
 
 @router.get(
@@ -38,8 +46,11 @@ def create_device(data: DeviceCreate) -> DeviceResponse:
     response_model=ProbeResponse,
     responses={404: {"description": "Device not found."}},
 )
-async def probe_device(device_id: int) -> ProbeResponse:
-    device_service.get_device(device_id)
+async def probe_device(
+    device_id: int,
+    service: DeviceService = Depends(get_device_service, scope="function"),
+) -> ProbeResponse:
+    service.get_device(device_id)
     result = await simulate_device_probe(str(device_id))
     return ProbeResponse(**result)
 
@@ -49,8 +60,11 @@ async def probe_device(device_id: int) -> ProbeResponse:
     response_model=DeviceResponse,
     responses={404: {"description": "Device not found."}},
 )
-def get_device(device_id: int) -> DeviceResponse:
-    return device_service.get(device_id)
+def get_device(
+    device_id: int,
+    service: DeviceService = Depends(get_device_service, scope="function"),
+) -> DeviceResponse:
+    return service.get(device_id)
 
 
 @router.patch(
@@ -58,5 +72,9 @@ def get_device(device_id: int) -> DeviceResponse:
     response_model=DeviceResponse,
     responses={404: {"description": "Device not found."}},
 )
-def update_device_status(device_id: int, data: StatusUpdate) -> DeviceResponse:
-    return device_service.update_status(device_id, data)
+def update_device_status(
+    device_id: int,
+    data: StatusUpdate,
+    service: DeviceService = Depends(get_device_service, scope="function"),
+) -> DeviceResponse:
+    return service.update_status(device_id, data)
