@@ -353,3 +353,60 @@ def test_sqlalchemy_alert_storage_maps_alert_fields(
     with session_factory() as session:
         stored = SQLAlchemyDeviceRepository(session).list_alerts()
         assert stored == [alert]
+
+
+def test_list_devices_filters_search_and_paginates(client: TestClient) -> None:
+    devices = [
+        {"name": "Core Router", "device_type": "router", "ip_address": "192.0.2.31", "status": "online"},
+        {"name": "Floor Switch", "device_type": "switch", "ip_address": "192.0.2.32", "status": "offline"},
+        {"name": "Backup Server", "device_type": "server", "ip_address": "192.0.2.33", "status": "offline"},
+    ]
+    created = [client.post("/devices", json=device).json() for device in devices]
+
+    response = client.get("/devices", headers={"X-Request-ID": "devices-list-test"})
+    assert response.status_code == 200
+    assert [device["device_id"] for device in response.json()] == [
+        device["device_id"] for device in created
+    ]
+    assert response.headers["X-Request-ID"] == "devices-list-test"
+    assert [device["name"] for device in client.get("/devices?status=offline").json()] == [
+        "Floor Switch", "Backup Server"
+    ]
+    assert [device["name"] for device in client.get("/devices?device_type=server").json()] == [
+        "Backup Server"
+    ]
+    assert [device["name"] for device in client.get("/devices?search=CORE").json()] == [
+        "Core Router"
+    ]
+    assert [device["name"] for device in client.get("/devices?search=192.0.2.32").json()] == [
+        "Floor Switch"
+    ]
+    assert [device["device_id"] for device in client.get("/devices?limit=1&offset=1").json()] == [
+        created[1]["device_id"]
+    ]
+
+
+def test_list_devices_offset_without_limit_uses_default_page_size(
+    client: TestClient,
+) -> None:
+    for index in range(22):
+        response = client.post(
+            "/devices",
+            json={
+                "name": f"Device {index:02d}",
+                "device_type": "server",
+                "ip_address": f"192.0.2.{index + 1}",
+            },
+        )
+        assert response.status_code == 201
+
+    assert len(client.get("/devices").json()) == 22
+    assert len(client.get("/devices?offset=1").json()) == 20
+
+
+@pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1"])
+def test_list_devices_rejects_invalid_pagination(
+    client: TestClient, query: str
+) -> None:
+    response = client.get(f"/devices?{query}")
+    assert response.status_code == 422

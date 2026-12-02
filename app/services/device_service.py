@@ -1,7 +1,14 @@
 import structlog
 
 from app import events
-from app.models import DeviceCreate, DeviceResponse, DeviceSummary, StatusUpdate
+from app.models import (
+    DeviceCreate,
+    DeviceResponse,
+    DeviceStatus,
+    DeviceSummary,
+    DeviceType,
+    StatusUpdate,
+)
 from app.repositories.contracts import DeviceRepository
 
 
@@ -40,8 +47,21 @@ class DeviceService:
         logger.info("device_registered", device_id=registered.device_id)
         return registered
 
-    def list(self) -> list[DeviceResponse]:
-        return self._repository.list_devices()
+    def list(
+        self,
+        status: DeviceStatus | None = None,
+        device_type: DeviceType | None = None,
+        search: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> list[DeviceResponse]:
+        return self._repository.list_devices(
+            status=status,
+            device_type=device_type,
+            search=search,
+            limit=limit,
+            offset=offset,
+        )
 
     def get_device_summary(self) -> DeviceSummary:
         devices = self._repository.list_devices()

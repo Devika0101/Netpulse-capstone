@@ -13,6 +13,19 @@ python -m uvicorn app.main:app --reload
 
 The API is available at `http://127.0.0.1:8000`, with interactive documentation at `http://127.0.0.1:8000/docs`. Device and alert records are persisted in `netpulse.db` in the working directory. Creating a device assigns a numeric `device_id`, which is returned in the response.
 
+## Dashboard
+
+Start the API in a terminal from the project directory, then start the React dashboard in another terminal:
+
+```bash
+cd frontend
+npm install
+npm run build
+npm run dev
+```
+
+Vite serves the dashboard at the local URL it prints (normally `http://localhost:5173`). Requests to `/devices` are proxied to the API at `http://127.0.0.1:8000`. If the API must use another port, set `NETPULSE_API_TARGET` when starting Vite, for example `NETPULSE_API_TARGET=http://127.0.0.1:8001 npm run dev -- --port 5174`.
+
 Run the tests with:
 
 ```bash

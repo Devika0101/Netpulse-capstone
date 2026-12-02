@@ -1,4 +1,11 @@
-from app.models import AlertResponse, DeviceCreate, DeviceResponse, StatusUpdate
+from app.models import (
+    AlertResponse,
+    DeviceCreate,
+    DeviceResponse,
+    DeviceStatus,
+    DeviceType,
+    StatusUpdate,
+)
 
 
 class InMemoryDeviceRepository:
@@ -17,8 +24,32 @@ class InMemoryDeviceRepository:
         self._devices[device.device_id] = device
         return device.model_copy(deep=True)
 
-    def list_devices(self) -> list[DeviceResponse]:
-        return [device.model_copy(deep=True) for device in self._devices.values()]
+    def list_devices(
+        self,
+        status: DeviceStatus | None = None,
+        device_type: DeviceType | None = None,
+        search: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> list[DeviceResponse]:
+        devices = sorted(self._devices.values(), key=lambda device: device.device_id)
+        if status is not None:
+            devices = [device for device in devices if device.status == status]
+        if device_type is not None:
+            devices = [device for device in devices if device.device_type == device_type]
+        if search is not None:
+            needle = search.casefold()
+            devices = [
+                device
+                for device in devices
+                if needle in device.name.casefold()
+                or needle in device.ip_address.casefold()
+            ]
+        if offset is not None:
+            devices = devices[offset:]
+        if limit is not None:
+            devices = devices[:limit]
+        return [device.model_copy(deep=True) for device in devices]
 
     def get_device(self, device_id: int) -> DeviceResponse | None:
         device = self._devices.get(device_id)
