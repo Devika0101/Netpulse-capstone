@@ -30,10 +30,49 @@ type DeviceRegistration = {
   status: Device['status']
 }
 
+type DeviceTypeAnalytics = {
+  device_type: Device['device_type']
+  online_count: number
+  offline_count: number
+  total_count: number
+}
+
+type DeviceAlertCount = {
+  device_id: number
+  device_name: string
+  alert_count: number
+}
+
+type LatestAlert = {
+  alert_id: number
+  device_id: number
+  device_name: string | null
+  message: string
+  timestamp: string
+}
+
+type DeviceAnalytics = {
+  total_devices: number
+  online_count: number
+  offline_count: number
+  device_type_counts: DeviceTypeAnalytics[]
+  total_alerts: number
+  alert_counts_by_device: DeviceAlertCount[]
+  repeated_alert_devices: DeviceAlertCount[]
+  latest_alerts: LatestAlert[]
+}
+
 type LoadState = 'loading' | 'ready' | 'empty' | 'error'
 type ResultState = 'loading' | 'ready' | 'empty' | 'error'
+type AnalyticsState = 'loading' | 'ready' | 'error'
 
 const IPV4_PATTERN = String.raw`^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$`
+
+function formatAlertTimestamp(timestamp: string) {
+  const parsed = new Date(timestamp)
+  if (Number.isNaN(parsed.getTime())) return timestamp
+  return parsed.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+}
 
 function registrationErrorMessage(payload: unknown, status: number) {
   if (typeof payload === 'object' && payload !== null && 'detail' in payload) {
@@ -73,6 +112,9 @@ export default function Dashboard() {
   const [visibleDevices, setVisibleDevices] = useState<Device[]>([])
   const [loadState, setLoadState] = useState<LoadState>('loading')
   const [resultState, setResultState] = useState<ResultState>('loading')
+  const [analytics, setAnalytics] = useState<DeviceAnalytics | null>(null)
+  const [analyticsState, setAnalyticsState] = useState<AnalyticsState>('loading')
+  const [analyticsError, setAnalyticsError] = useState('')
   const [refreshKey, setRefreshKey] = useState(0)
   const [refreshing, setRefreshing] = useState(false)
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
@@ -152,6 +194,33 @@ export default function Dashboard() {
     void loadFilteredDevices()
     return () => controller.abort()
   }, [search, statusFilter, deviceTypeFilter, refreshKey])
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function loadAnalytics() {
+      setAnalyticsState('loading')
+      try {
+        const response = await fetch('/analytics/devices', { signal: controller.signal })
+        if (!response.ok) throw new Error(`The API returned HTTP ${response.status}.`)
+        const payload: unknown = await response.json()
+        if (typeof payload !== 'object' || payload === null) {
+          throw new Error('The API response was not a device analytics object.')
+        }
+
+        setAnalytics(payload as DeviceAnalytics)
+        setAnalyticsState('ready')
+        setAnalyticsError('')
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setAnalyticsState('error')
+        setAnalyticsError(error instanceof Error ? error.message : 'Could not load device analytics.')
+      }
+    }
+
+    void loadAnalytics()
+    return () => controller.abort()
+  }, [refreshKey])
 
   useEffect(() => {
     if (registrationOpen) {
@@ -328,6 +397,126 @@ export default function Dashboard() {
             <p className="metric-note">Currently unavailable</p>
           </article>
         </section>
+
+        {analyticsState === 'loading' && (
+          <div className="analytics-state" role="status" aria-live="polite">
+            Loading device analytics...
+          </div>
+        )}
+        {analyticsState === 'error' && (
+          <div className="analytics-state analytics-state-error" role="alert">
+            <span>{analyticsError || 'Could not load device analytics.'}</span>
+            <button className="state-action" type="button" onClick={refreshInventory}>
+              <RefreshCw aria-hidden="true" size={15} /> Try again
+            </button>
+          </div>
+        )}
+        {analyticsState === 'ready' && analytics && (
+          <section className="analytics-grid" aria-label="Device and alert analytics">
+            <article className="analytics-panel" aria-labelledby="device-analytics-title">
+              <div className="analytics-heading">
+                <div>
+                  <p className="eyebrow"><span /> DISTRIBUTION</p>
+                  <h2 id="device-analytics-title">Device analytics</h2>
+                </div>
+                <span className="record-count">{analytics.total_devices} devices</span>
+              </div>
+              <div className="device-distribution">
+                {analytics.device_type_counts.map((group) => {
+                  const onlineWidth = group.total_count > 0
+                    ? (group.online_count / group.total_count) * 100
+                    : 0
+                  const offlineWidth = group.total_count > 0
+                    ? (group.offline_count / group.total_count) * 100
+                    : 0
+
+                  return (
+                    <div className="distribution-row" key={group.device_type}>
+                      <div className="distribution-topline">
+                        <span className="distribution-name">{group.device_type}</span>
+                        <span className="distribution-total">{group.total_count} total</span>
+                      </div>
+                      <div
+                        className="distribution-bar"
+                        role="img"
+                        aria-label={`${group.device_type}: ${group.online_count} online, ${group.offline_count} offline`}
+                      >
+                        {onlineWidth > 0 && <span className="distribution-online" style={{ width: `${onlineWidth}%` }} />}
+                        {offlineWidth > 0 && <span className="distribution-offline" style={{ width: `${offlineWidth}%` }} />}
+                      </div>
+                      <div className="distribution-legend">
+                        <span><i className="legend-dot legend-dot-online" />Online {group.online_count}</span>
+                        <span><i className="legend-dot legend-dot-offline" />Offline {group.offline_count}</span>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </article>
+
+            <article className="analytics-panel" aria-labelledby="alert-analytics-title">
+              <div className="analytics-heading">
+                <div>
+                  <p className="eyebrow"><span /> OPERATIONS SIGNALS</p>
+                  <h2 id="alert-analytics-title">Alert analytics</h2>
+                </div>
+              </div>
+              <div className="alert-metrics">
+                <div>
+                  <span className="alert-metric-label">TOTAL ALERTS</span>
+                  <strong>{analytics.total_alerts}</strong>
+                </div>
+                <div>
+                  <span className="alert-metric-label">REPEATED-ALERT DEVICES</span>
+                  <strong>{analytics.repeated_alert_devices.length}</strong>
+                </div>
+              </div>
+
+              <section className="analytics-subsection" aria-labelledby="repeated-alerts-title">
+                <h3 id="repeated-alerts-title">Repeated alerts</h3>
+                {analytics.repeated_alert_devices.length === 0 ? (
+                  <p className="analytics-empty">No devices have repeated alerts.</p>
+                ) : (
+                  <div className="analytics-table-scroll">
+                    <table className="analytics-table">
+                      <thead>
+                        <tr><th scope="col">DEVICE</th><th scope="col">ALERTS</th></tr>
+                      </thead>
+                      <tbody>
+                        {analytics.repeated_alert_devices.map((device) => (
+                          <tr key={device.device_id}>
+                            <td>{device.device_name}</td>
+                            <td className="analytics-count-cell">{device.alert_count}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              <section className="analytics-subsection" aria-labelledby="latest-alerts-title">
+                <h3 id="latest-alerts-title">Latest alerts</h3>
+                {analytics.latest_alerts.length === 0 ? (
+                  <p className="analytics-empty">No alerts recorded.</p>
+                ) : (
+                  <ol className="latest-alerts">
+                    {analytics.latest_alerts.slice(0, 5).map((alert) => (
+                      <li key={alert.alert_id}>
+                        <span className="latest-alert-icon"><AlertTriangle aria-hidden="true" size={15} /></span>
+                        <span className="latest-alert-copy">
+                          <strong>{alert.device_name ?? `Device ${alert.device_id}`}</strong>
+                          <span>{alert.message}</span>
+                        </span>
+                        <time dateTime={alert.timestamp}>{formatAlertTimestamp(alert.timestamp)}</time>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </section>
+            </article>
+          </section>
+        )}
 
         <section className="inventory-section" aria-labelledby="inventory-title">
           <div className="section-heading">

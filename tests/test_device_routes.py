@@ -4,7 +4,7 @@ import logging
 import re
 import sys
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -467,6 +467,99 @@ def test_list_devices_offset_without_limit_uses_default_page_size(
 
     assert len(client.get("/devices").json()) == 22
     assert len(client.get("/devices?offset=1").json()) == 20
+
+
+def test_device_analytics_groups_joins_and_orders_latest_alerts(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    devices = [
+        {"name": "Core Router", "device_type": "router", "ip_address": "192.0.2.41", "status": "online"},
+        {"name": "Backup Router", "device_type": "router", "ip_address": "192.0.2.42", "status": "offline"},
+        {"name": "Floor Switch", "device_type": "switch", "ip_address": "192.0.2.43", "status": "online"},
+        {"name": "Backup Server", "device_type": "server", "ip_address": "192.0.2.44", "status": "offline"},
+        {"name": "Unalerted Switch", "device_type": "switch", "ip_address": "192.0.2.45", "status": "online"},
+    ]
+    created = [client.post("/devices", json=device).json() for device in devices]
+    router_id = created[0]["device_id"]
+    switch_id = created[2]["device_id"]
+    with session_factory() as session:
+        session.add_all(
+            [
+                AlertRow(
+                    device_id=router_id,
+                    message="First router alert",
+                    timestamp=datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc),
+                ),
+                AlertRow(
+                    device_id=switch_id,
+                    message="Switch alert",
+                    timestamp=datetime(2026, 12, 3, 10, 30, tzinfo=timezone.utc),
+                ),
+                AlertRow(
+                    device_id=router_id,
+                    message="Latest router alert",
+                    timestamp=datetime(2026, 12, 3, 11, 0, tzinfo=timezone.utc),
+                ),
+            ]
+        )
+        session.commit()
+
+    response = client.get(
+        "/analytics/devices",
+        headers={"X-Request-ID": "analytics-check"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["X-Request-ID"] == "analytics-check"
+    payload = response.json()
+    assert payload["total_devices"] == 5
+    assert payload["online_count"] == 3
+    assert payload["offline_count"] == 2
+    assert payload["device_type_counts"] == [
+        {"device_type": "router", "online_count": 1, "offline_count": 1, "total_count": 2},
+        {"device_type": "switch", "online_count": 2, "offline_count": 0, "total_count": 2},
+        {"device_type": "server", "online_count": 0, "offline_count": 1, "total_count": 1},
+    ]
+    assert payload["total_alerts"] == 3
+    assert payload["alert_counts_by_device"] == [
+        {"device_id": created[0]["device_id"], "device_name": "Core Router", "alert_count": 2},
+        {"device_id": created[1]["device_id"], "device_name": "Backup Router", "alert_count": 0},
+        {"device_id": created[2]["device_id"], "device_name": "Floor Switch", "alert_count": 1},
+        {"device_id": created[3]["device_id"], "device_name": "Backup Server", "alert_count": 0},
+        {"device_id": created[4]["device_id"], "device_name": "Unalerted Switch", "alert_count": 0},
+    ]
+    assert payload["repeated_alert_devices"] == [
+        {"device_id": router_id, "device_name": "Core Router", "alert_count": 2}
+    ]
+    assert [alert["message"] for alert in payload["latest_alerts"]] == [
+        "Latest router alert",
+        "Switch alert",
+        "First router alert",
+    ]
+    assert payload["latest_alerts"][0]["device_name"] == "Core Router"
+
+
+def test_device_analytics_returns_empty_aggregates_for_empty_database(
+    client: TestClient,
+) -> None:
+    response = client.get("/analytics/devices")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "total_devices": 0,
+        "online_count": 0,
+        "offline_count": 0,
+        "device_type_counts": [
+            {"device_type": "router", "online_count": 0, "offline_count": 0, "total_count": 0},
+            {"device_type": "switch", "online_count": 0, "offline_count": 0, "total_count": 0},
+            {"device_type": "server", "online_count": 0, "offline_count": 0, "total_count": 0},
+        ],
+        "total_alerts": 0,
+        "alert_counts_by_device": [],
+        "repeated_alert_devices": [],
+        "latest_alerts": [],
+    }
 
 
 @pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1"])

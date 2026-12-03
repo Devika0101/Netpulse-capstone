@@ -32,6 +32,31 @@ Run the tests with:
 python -m pytest -q
 ```
 
+## Analytics and Demo Alerts
+
+`GET /analytics/devices` returns overall device and alert totals, online/offline
+counts by device type, alert counts for every device, repeated-alert devices,
+and the ten most recent alerts. Alert analytics joins on the existing
+`alerts.device_id` and `devices.device_id` columns; devices without alerts are
+included with a zero count.
+
+Before adding the clearly marked Hands-on 7 demo alerts, back up `netpulse.db`
+outside the source archive. From the project root, seed the four repeatable demo
+alerts with:
+
+```bash
+python scripts/seed_demo_alerts.py
+```
+
+The seed skips existing `[DEMO-HO7-*]` markers and does not change device rows.
+To remove only those marked demo alerts:
+
+```bash
+python scripts/seed_demo_alerts.py --cleanup
+```
+
+The cleanup leaves unmarked learner alerts and all device records untouched.
+
 ## Logging
 
 Application events are JSON objects. For example:
