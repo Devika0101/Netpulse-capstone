@@ -1,8 +1,8 @@
 import ipaddress
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 
 DeviceType = Literal["router", "switch", "server"]
@@ -37,7 +37,10 @@ class DeviceCreate(IPv4Model):
         }
     )
 
-    name: str = Field(min_length=1, max_length=100)
+    name: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
+    ]
     device_type: DeviceType
     ip_address: str
     status: DeviceStatus = "online"

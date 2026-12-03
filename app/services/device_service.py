@@ -89,6 +89,20 @@ class DeviceService:
         return device
 
     def create_device(self, data: DeviceCreate) -> DeviceResponse:
+        duplicate = next(
+            (
+                device
+                for device in self._repository.list_devices()
+                if device.name == data.name or device.ip_address == data.ip_address
+            ),
+            None,
+        )
+        if duplicate is not None:
+            raise DeviceAlreadyExistsError(
+                "A device with this name or IP address is already registered "
+                f"(device ID {duplicate.device_id})",
+                device_id=duplicate.device_id,
+            )
         registered = self._repository.add_device(data)
         logger.info("device_registered", device_id=registered.device_id)
         return registered

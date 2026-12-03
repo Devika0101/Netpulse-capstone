@@ -200,6 +200,56 @@ def test_client_conflict_mapping_is_unchanged(
     assert response.json() == {"detail": "Device 42 is already registered"}
 
 
+def test_post_devices_persists_registration_and_rejects_duplicate(
+    client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    payload = {
+        "name": "Registered router",
+        "device_type": "router",
+        "ip_address": "192.0.2.31",
+    }
+    created = client.post("/devices", headers={"X-Request-ID": "trace-create"}, json=payload)
+
+    assert created.status_code == 201
+    assert created.headers["X-Request-ID"] == "trace-create"
+    assert created.json()["name"] == payload["name"]
+    assert created.json()["status"] == "online"
+    with session_factory() as session:
+        stored = session.get(DeviceRow, created.json()["device_id"])
+        assert stored is not None
+        assert stored.name == payload["name"]
+        assert stored.ip_address == payload["ip_address"]
+
+    duplicate = client.post(
+        "/devices",
+        json={**payload, "name": "Another router"},
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json() == {
+        "detail": "A device with this name or IP address is already registered "
+        f"(device ID {created.json()['device_id']})"
+    }
+    with session_factory() as session:
+        assert session.query(DeviceRow).count() == 1
+
+
+@pytest.mark.parametrize(
+    ("payload", "error_field"),
+    [
+        ({"name": "   ", "device_type": "router", "ip_address": "192.0.2.33"}, "name"),
+        ({"name": "Valid name", "device_type": "access-point", "ip_address": "192.0.2.34"}, "device_type"),
+        ({"name": "Valid name", "device_type": "server", "ip_address": "not-an-ip"}, "ip_address"),
+    ],
+)
+def test_post_devices_rejects_invalid_registration_fields(
+    client: TestClient, payload: dict[str, str], error_field: str
+) -> None:
+    response = client.post("/devices", json=payload)
+
+    assert response.status_code == 422
+    assert error_field in str(response.json()["detail"])
+
+
 def test_device_data_is_available_across_requests(
     session_factory: sessionmaker[Session],
 ) -> None:
@@ -372,15 +422,30 @@ def test_list_devices_filters_search_and_paginates(client: TestClient) -> None:
     assert [device["name"] for device in client.get("/devices?status=offline").json()] == [
         "Floor Switch", "Backup Server"
     ]
+    assert [device["name"] for device in client.get("/devices?status=online").json()] == [
+        "Core Router"
+    ]
     assert [device["name"] for device in client.get("/devices?device_type=server").json()] == [
         "Backup Server"
     ]
+    for device_type, expected_name in (
+        ("router", "Core Router"),
+        ("switch", "Floor Switch"),
+        ("server", "Backup Server"),
+    ):
+        response = client.get(f"/devices?device_type={device_type}")
+        assert [device["name"] for device in response.json()] == [expected_name]
     assert [device["name"] for device in client.get("/devices?search=CORE").json()] == [
         "Core Router"
     ]
     assert [device["name"] for device in client.get("/devices?search=192.0.2.32").json()] == [
         "Floor Switch"
     ]
+    combined = client.get(
+        "/devices?search=BACKUP&status=offline&device_type=server"
+    )
+    assert [device["name"] for device in combined.json()] == ["Backup Server"]
+    assert client.get("/devices?search=not-present").json() == []
     assert [device["device_id"] for device in client.get("/devices?limit=1&offset=1").json()] == [
         created[1]["device_id"]
     ]
