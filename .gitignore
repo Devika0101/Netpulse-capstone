@@ -1,4 +1,11 @@
-/netpulse.db
-/netpulse.db-*
+**/netpulse.db
+**/netpulse.db-*
+**/db.sqlite3
 __pycache__/
 .venv/
+.env
+*.py[cod]
+.pytest_cache/
+node_modules/
+dist/
+.vite/

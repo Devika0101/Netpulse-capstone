@@ -1,4 +1,46 @@
-# Netpulse API
+# NetPulse Capstone Portfolio
+
+This repository contains two independent implementations of the NetPulse device-monitoring scenario. Each project has its own code, dependencies, and database; the Django project does not import the FastAPI/React application or its SQLite data.
+
+## Capstones
+
+### Hands-on 7: FastAPI and React
+
+Backend, dashboard, analytics, seed scripts, and tests: [`capstones/netpulse-fastapi/`](capstones/netpulse-fastapi/). Setup and API instructions: [`readmes/NetPulse-FastAPI-README.md`](readmes/NetPulse-FastAPI-README.md).
+
+### Hands-on 8: Django Fundamentals and Admin
+
+Django project, `devices` app, migrations, Admin, templates, seed command, and tests: [`capstones/netpulse-django/`](capstones/netpulse-django/). Django setup, ORM, migrations, MTV flow, and Admin instructions: [`readmes/NetPulse-Django-README.md`](readmes/NetPulse-Django-README.md).
+
+Run the Django project from its folder:
+
+```bash
+cd capstones/netpulse-django
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python manage.py migrate
+python manage.py runserver 127.0.0.1:8085
+```
+
+The dashboard, inventory, and Admin are available at `/`, `/devices/`, and `/admin/`. Create an Admin account interactively with `python manage.py createsuperuser`; never commit credentials.
+
+## Evidence
+
+Hands-on 8 dashboard, inventory search/filter, Admin CRUD, seed output, and test screenshots/results: [`evidence/NetPulse-HandsOn8-Django-Evidence.pdf`](evidence/NetPulse-HandsOn8-Django-Evidence.pdf).
+
+Earlier capstone screenshots and reports are collected in [`evidence/`](evidence/). Evidence descriptions and validation notes: [`readmes/Evidence-Index.md`](readmes/Evidence-Index.md).
+
+## Repository Layout
+
+```text
+capstones/   Application code grouped by capstone
+evidence/    Screenshots and evidence PDFs
+readmes/     Detailed capstone and evidence guides
+README.md    GitHub project index
+```
+
+Local virtual environments, SQLite databases, and environment files are excluded by `.gitignore`.# Netpulse API
 
 ## Run
 
