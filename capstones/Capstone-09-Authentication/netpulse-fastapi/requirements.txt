@@ -1,0 +1,10 @@
+fastapi>=0.121
+uvicorn[standard]
+pydantic
+pytest
+SQLAlchemy>=2,<3
+structlog
+httpx
+PyJWT>=2.10,<3
+pwdlib[argon2]>=0.4,<1
+python-dotenv>=1.0,<2
