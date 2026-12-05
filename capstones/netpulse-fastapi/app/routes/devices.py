@@ -1,7 +1,9 @@
 import structlog
 from fastapi import APIRouter, Depends, Query, status
 
+from app.auth import get_current_user, require_admin
 from app.dependencies import get_device_service
+from app.db.models import UserRow
 from app.models import (
     DeviceCreate,
     DeviceResponse,
@@ -23,10 +25,11 @@ DEFAULT_PAGE_SIZE = 20
 def list_devices(
     status_filter: DeviceStatus | None = Query(default=None, alias="status"),
     device_type: DeviceType | None = None,
-    search: str | None = None,
+    search: str | None = Query(default=None, max_length=100),
     limit: int | None = Query(default=None, ge=1, le=100),
     offset: int | None = Query(default=None, ge=0),
     service: DeviceService = Depends(get_device_service, scope="function"),
+    _current_user: UserRow = Depends(get_current_user),
 ) -> list[DeviceResponse]:
     if offset is not None and limit is None:
         limit = DEFAULT_PAGE_SIZE
@@ -42,6 +45,7 @@ def list_devices(
 @router.get("/summary", response_model=DeviceSummary)
 def get_device_summary(
     service: DeviceService = Depends(get_device_service, scope="function"),
+    _current_user: UserRow = Depends(get_current_user),
 ) -> DeviceSummary:
     return service.get_device_summary()
 
@@ -55,6 +59,7 @@ def get_device_summary(
 def create_device(
     data: DeviceCreate,
     service: DeviceService = Depends(get_device_service, scope="function"),
+    _admin: UserRow = Depends(require_admin),
 ) -> DeviceResponse:
     logger.info("device_registration_requested")
     return service.create_device(data)
@@ -68,6 +73,7 @@ def create_device(
 async def probe_device(
     device_id: int,
     service: DeviceService = Depends(get_device_service, scope="function"),
+    _current_user: UserRow = Depends(get_current_user),
 ) -> ProbeResponse:
     service.get_device(device_id)
     result = await simulate_device_probe(str(device_id))
@@ -82,6 +88,7 @@ async def probe_device(
 def get_device(
     device_id: int,
     service: DeviceService = Depends(get_device_service, scope="function"),
+    _current_user: UserRow = Depends(get_current_user),
 ) -> DeviceResponse:
     return service.get(device_id)
 
@@ -95,5 +102,6 @@ def update_device_status(
     device_id: int,
     data: StatusUpdate,
     service: DeviceService = Depends(get_device_service, scope="function"),
+    _admin: UserRow = Depends(require_admin),
 ) -> DeviceResponse:
     return service.update_status(device_id, data)

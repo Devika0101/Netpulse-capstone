@@ -17,13 +17,14 @@ import app.main as app_main
 from app import events
 from app.db import database
 from app.db.database import Base, get_session
-from app.db.models import AlertRow, DeviceRow
+from app.db.models import AlertRow, DeviceRow, UserRow
 from app.dependencies import get_device_service
 from app.models import DeviceCreate
 from app.routes.devices import create_device, get_device, probe_device
 from app.repositories.sqlalchemy_device_repository import SQLAlchemyDeviceRepository
 from app.services.device_service import DeviceAlreadyExistsError, DeviceNotFoundError, DeviceService
 from app.services.probe import simulate_device_probe
+from app.security import create_access_token
 
 
 @pytest.fixture
@@ -67,8 +68,21 @@ def client(
     monkeypatch.setattr(logger, "handlers", [handler])
     monkeypatch.setattr(logger, "propagate", False)
     app_main.app.dependency_overrides[get_session] = override_get_session
+    with session_factory() as session:
+        session.add(
+            UserRow(
+                username="test-admin",
+                hashed_password="test-only-not-a-real-hash",
+                role="admin",
+            )
+        )
+        session.commit()
+    access_token = create_access_token("test-admin")
     try:
-        with TestClient(app_main.app) as test_client:
+        with TestClient(
+            app_main.app,
+            headers={"Authorization": f"Bearer {access_token}"},
+        ) as test_client:
             yield test_client
     finally:
         app_main.app.dependency_overrides.clear()

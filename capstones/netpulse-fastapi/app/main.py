@@ -8,11 +8,16 @@ from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.middleware.cors import CORSMiddleware
 
+from app.config import CORS_ALLOWED_ORIGINS
 from app.db.database import Base, engine
 from app.db import models
 from app.logging_config import configure_logging
+from app.routes.auth import router as auth_router
 from app.routes.analytics import router as analytics_router
 from app.routes.alerts import router as alerts_router
 from app.routes.devices import router as devices_router
@@ -30,7 +35,19 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Netpulse API", lifespan=lifespan)
+app.add_middleware(
+	CORSMiddleware,
+	allow_origins=list(CORS_ALLOWED_ORIGINS),
+	allow_credentials=False,
+	allow_methods=["GET", "POST", "PATCH"],
+	allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+)
 logger = structlog.get_logger(__name__)
+SECURITY_HEADERS = {
+	"X-Content-Type-Options": "nosniff",
+	"X-Frame-Options": "DENY",
+	"Referrer-Policy": "strict-origin-when-cross-origin",
+}
 
 
 @app.middleware("http")
@@ -48,6 +65,7 @@ async def request_id_middleware(request: Request, call_next):
 		response = await call_next(request)
 		status_code = response.status_code
 		response.headers["X-Request-ID"] = request_id
+		response.headers.update(SECURITY_HEADERS)
 		return response
 	except Exception as error:
 		frames = [
@@ -77,6 +95,22 @@ async def request_id_middleware(request: Request, call_next):
 			structlog.contextvars.clear_contextvars()
 
 
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(request: Request, error: RequestValidationError):
+	if request.url.path == "/auth/login":
+		return JSONResponse(status_code=422, content={"detail": "Invalid login request"})
+	return await request_validation_exception_handler(request, error)
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_error(request: Request, _error: Exception) -> JSONResponse:
+	return JSONResponse(
+		status_code=500,
+		content={"detail": "Internal server error"},
+		headers=SECURITY_HEADERS,
+	)
+
+
 @app.exception_handler(DeviceAlreadyExistsError)
 async def handle_device_already_exists(
 	request: Request, error: DeviceAlreadyExistsError
@@ -103,6 +137,7 @@ async def handle_device_not_found(
 	)
 
 
+app.include_router(auth_router)
 app.include_router(devices_router)
 app.include_router(alerts_router)
 app.include_router(analytics_router)

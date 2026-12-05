@@ -2,6 +2,13 @@
 
 Evidence files are stored in the repository's top-level `evidence/` folder. This index is in `readmes/` with the detailed project guides.
 
+## Hands-on 9: Authentication
+
+- `evidence/NetPulse-HandsOn9-Login.png`: actual React login screen, captured without credentials.
+- `evidence/NetPulse-HandsOn9-Admin.png`: authenticated Admin dashboard with write controls.
+- `evidence/NetPulse-HandsOn9-Viewer.png`: authenticated Viewer dashboard without write controls.
+- `evidence/NetPulse-HandsOn9-Evidence.pdf`: consolidated screenshots and recorded seed, authorization, test, and build results.
+
 ## Hands-on 8: Django
 
 - `evidence/NetPulse-HandsOn8-Django-Evidence.pdf`: Django Admin Devices/Add form, dashboard totals, inventory search and filters, seed outputs, and test results.

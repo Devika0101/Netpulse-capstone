@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Check,
   CircleHelp,
+  LogOut,
   Network,
   Plus,
   RefreshCw,
@@ -13,6 +14,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react'
+import { useAuth } from './auth/AuthContext.tsx'
 import './Dashboard.css'
 
 type Device = {
@@ -100,6 +102,11 @@ function registrationErrorMessage(payload: unknown, status: number) {
   return `Registration failed (HTTP ${status}).`
 }
 
+function apiResponseErrorMessage(status: number) {
+  if (status === 403) return 'Your account does not have permission to view this information.'
+  return `The API returned HTTP ${status}.`
+}
+
 function TypeIcon({ type }: { type: string }) {
   if (type === 'router') return <Router aria-hidden="true" size={17} />
   if (type === 'switch') return <Network aria-hidden="true" size={17} />
@@ -108,6 +115,8 @@ function TypeIcon({ type }: { type: string }) {
 }
 
 export default function Dashboard() {
+  const { profile, logout, request } = useAuth()
+  const isAdmin = profile?.role === 'admin'
   const [devices, setDevices] = useState<Device[]>([])
   const [visibleDevices, setVisibleDevices] = useState<Device[]>([])
   const [loadState, setLoadState] = useState<LoadState>('loading')
@@ -127,18 +136,24 @@ export default function Dashboard() {
   const [submitting, setSubmitting] = useState(false)
   const [registrationError, setRegistrationError] = useState('')
   const [registrationSuccess, setRegistrationSuccess] = useState('')
+  const [statusActionError, setStatusActionError] = useState('')
+  const [statusActionSuccess, setStatusActionSuccess] = useState('')
+  const [statusUpdatingId, setStatusUpdatingId] = useState<Device['device_id'] | null>(null)
   const registrationFormRef = useRef<HTMLFormElement>(null)
   const nameInputRef = useRef<HTMLInputElement>(null)
   const addDeviceButtonRef = useRef<HTMLButtonElement>(null)
   const registrationWasOpen = useRef(false)
+  const mutationControllerRef = useRef<AbortController | null>(null)
+
+  useEffect(() => () => mutationControllerRef.current?.abort(), [])
 
   useEffect(() => {
     const controller = new AbortController()
 
     async function loadDevices() {
       try {
-        const response = await fetch('/devices', { signal: controller.signal })
-        if (!response.ok) throw new Error(`The API returned HTTP ${response.status}.`)
+        const response = await request('/devices', { signal: controller.signal })
+        if (!response.ok) throw new Error(apiResponseErrorMessage(response.status))
         const payload: unknown = await response.json()
         if (!Array.isArray(payload)) throw new Error('The API response was not a device list.')
 
@@ -158,7 +173,7 @@ export default function Dashboard() {
 
     void loadDevices()
     return () => controller.abort()
-  }, [refreshKey])
+  }, [refreshKey, request])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -173,10 +188,10 @@ export default function Dashboard() {
 
       try {
         const query = params.toString()
-        const response = await fetch(`/devices${query ? `?${query}` : ''}`, {
+        const response = await request(`/devices${query ? `?${query}` : ''}`, {
           signal: controller.signal,
         })
-        if (!response.ok) throw new Error(`The API returned HTTP ${response.status}.`)
+        if (!response.ok) throw new Error(apiResponseErrorMessage(response.status))
         const payload: unknown = await response.json()
         if (!Array.isArray(payload)) throw new Error('The API response was not a device list.')
 
@@ -193,7 +208,7 @@ export default function Dashboard() {
 
     void loadFilteredDevices()
     return () => controller.abort()
-  }, [search, statusFilter, deviceTypeFilter, refreshKey])
+  }, [search, statusFilter, deviceTypeFilter, refreshKey, request])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -201,8 +216,8 @@ export default function Dashboard() {
     async function loadAnalytics() {
       setAnalyticsState('loading')
       try {
-        const response = await fetch('/analytics/devices', { signal: controller.signal })
-        if (!response.ok) throw new Error(`The API returned HTTP ${response.status}.`)
+        const response = await request('/analytics/devices', { signal: controller.signal })
+        if (!response.ok) throw new Error(apiResponseErrorMessage(response.status))
         const payload: unknown = await response.json()
         if (typeof payload !== 'object' || payload === null) {
           throw new Error('The API response was not a device analytics object.')
@@ -220,7 +235,7 @@ export default function Dashboard() {
 
     void loadAnalytics()
     return () => controller.abort()
-  }, [refreshKey])
+  }, [refreshKey, request])
 
   useEffect(() => {
     if (registrationOpen) {
@@ -267,6 +282,45 @@ export default function Dashboard() {
     setRegistrationError('')
   }
 
+  async function updateDeviceStatus(device: Device) {
+    mutationControllerRef.current?.abort()
+    const controller = new AbortController()
+    mutationControllerRef.current = controller
+    setStatusUpdatingId(device.device_id)
+    setStatusActionError('')
+    setStatusActionSuccess('')
+
+    const nextStatus = device.status === 'online' ? 'offline' : 'online'
+    try {
+      const response = await request(`/devices/${encodeURIComponent(String(device.device_id))}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+        signal: controller.signal,
+      })
+
+      if (controller.signal.aborted) return
+      if (!response.ok) {
+        if (response.status === 401) return
+        const errorPayload: unknown = await response.json().catch(() => null)
+        setStatusActionError(response.status === 403
+          ? 'Your account does not have permission to change device status.'
+          : registrationErrorMessage(errorPayload, response.status))
+        return
+      }
+
+      const updated = await response.json() as Device
+      setStatusActionSuccess(`${updated.name} is now ${updated.status}.`)
+      refreshInventory()
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return
+      setStatusActionError('Could not reach the NetPulse API. Check the connection and try again.')
+    } finally {
+      if (mutationControllerRef.current === controller) mutationControllerRef.current = null
+      if (!controller.signal.aborted) setStatusUpdatingId(null)
+    }
+  }
+
   async function registerDevice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const formData = new FormData(event.currentTarget)
@@ -284,15 +338,21 @@ export default function Dashboard() {
     }
     setSubmitting(true)
     setRegistrationError('')
+    mutationControllerRef.current?.abort()
+    const controller = new AbortController()
+    mutationControllerRef.current = controller
 
     try {
-      const response = await fetch('/devices', {
+      const response = await request('/devices', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       })
 
+      if (controller.signal.aborted) return
       if (!response.ok) {
+        if (response.status === 401) return
         const errorPayload: unknown = await response.json().catch(() => null)
         setRegistrationError(registrationErrorMessage(errorPayload, response.status))
         return
@@ -303,10 +363,12 @@ export default function Dashboard() {
       registrationFormRef.current?.reset()
       setRegistrationOpen(false)
       refreshInventory()
-    } catch {
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return
       setRegistrationError('Could not reach the NetPulse API. Check the connection and try again.')
     } finally {
-      setSubmitting(false)
+      if (mutationControllerRef.current === controller) mutationControllerRef.current = null
+      if (!controller.signal.aborted) setSubmitting(false)
     }
   }
 
@@ -323,6 +385,22 @@ export default function Dashboard() {
           </span>
           <span className="topbar-divider" aria-hidden="true" />
           <span className="workspace-label">NETWORK OPERATIONS</span>
+          <div className="topbar-user">
+            <span className="topbar-identity">
+              <strong>{profile?.username}</strong>
+              <span>{profile?.role}</span>
+            </span>
+            <button
+              className="logout-button"
+              type="button"
+              onClick={logout}
+              aria-label="Log out"
+              title="Log out"
+            >
+              <LogOut aria-hidden="true" size={16} />
+              <span>Log out</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -341,15 +419,17 @@ export default function Dashboard() {
               </span>
             </div>
             <div className="heading-buttons">
-              <button
-                ref={addDeviceButtonRef}
-                className="add-device-button"
-                type="button"
-                onClick={openRegistration}
-              >
-                <Plus aria-hidden="true" size={16} />
-                <span>Add Device</span>
-              </button>
+              {isAdmin && (
+                <button
+                  ref={addDeviceButtonRef}
+                  className="add-device-button"
+                  type="button"
+                  onClick={openRegistration}
+                >
+                  <Plus aria-hidden="true" size={16} />
+                  <span>Add Device</span>
+                </button>
+              )}
               <button
                 className="refresh-button"
                 type="button"
@@ -368,6 +448,16 @@ export default function Dashboard() {
         {registrationSuccess && (
           <p className="registration-success" role="status">
             <Check aria-hidden="true" size={17} />{registrationSuccess}
+          </p>
+        )}
+        {statusActionSuccess && (
+          <p className="registration-success" role="status">
+            <Check aria-hidden="true" size={17} />{statusActionSuccess}
+          </p>
+        )}
+        {statusActionError && (
+          <p className="registration-error status-action-message" role="alert">
+            <AlertTriangle aria-hidden="true" size={17} />{statusActionError}
           </p>
         )}
 
@@ -615,7 +705,10 @@ export default function Dashboard() {
             <div className="table-scroll">
               <table className="device-table">
                 <thead>
-                  <tr><th scope="col">ID</th><th scope="col">DEVICE</th><th scope="col">TYPE</th><th scope="col">IP ADDRESS</th><th scope="col">STATUS</th></tr>
+                  <tr>
+                    <th scope="col">ID</th><th scope="col">DEVICE</th><th scope="col">TYPE</th><th scope="col">IP ADDRESS</th><th scope="col">STATUS</th>
+                    {isAdmin && <th scope="col">ACTION</th>}
+                  </tr>
                 </thead>
                 <tbody>
                   {visibleDevices.map((device) => (
@@ -634,6 +727,21 @@ export default function Dashboard() {
                           <span className="status-dot" />{device.status}
                         </span>
                       </td>
+                      {isAdmin && (
+                        <td className="status-action-cell">
+                          <button
+                            className="update-status-button"
+                            type="button"
+                            onClick={() => updateDeviceStatus(device)}
+                            disabled={statusUpdatingId === device.device_id}
+                            aria-label={`Mark ${device.name} ${device.status === 'online' ? 'offline' : 'online'}`}
+                          >
+                            {statusUpdatingId === device.device_id
+                              ? 'Updating…'
+                              : `Mark ${device.status === 'online' ? 'offline' : 'online'}`}
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

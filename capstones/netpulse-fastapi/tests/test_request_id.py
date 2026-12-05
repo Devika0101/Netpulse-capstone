@@ -8,12 +8,25 @@ import structlog
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.auth import get_current_user
 from app.dependencies import get_device_service
+from app.db.models import UserRow
 from app.logging_config import configure_logging
 from app.main import app, request_id_middleware
 from app.models import DeviceResponse
 from app.repositories.device_repository import InMemoryDeviceRepository
 from app.services.device_service import DeviceAlreadyExistsError, DeviceService
+
+
+@pytest.fixture(autouse=True)
+def authenticate_request_id_route_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    test_admin = UserRow(
+        user_id=1,
+        username="request-id-admin",
+        hashed_password="test-only-not-a-real-hash",
+        role="admin",
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: test_admin)
 
 
 async def send_request(
